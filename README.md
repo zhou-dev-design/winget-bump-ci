@@ -11,7 +11,7 @@
 
 | 工作流 | 触发 | 干什么 |
 | --- | --- | --- |
-| `bump.yml` | **只能手动** | 探测新版本 → 生成清单 → `winget validate` → 写进 fork `master` → 向上游开 PR → 补 CLA 同意 |
+| `bump.yml` | **手动 + cron-job.org 每小时整点**（都是 `workflow_dispatch`） | 探测新版本 → 生成清单 → `winget validate` → 写进 fork `master` → 向上游开 PR → 补 CLA 同意 |
 | `sync-fork.yml` | 每小时 cron + 手动 | 把上游 `microsoft/winget-pkgs` 合并进 fork（等价于网页的 Sync fork） |
 | `rerun.yml` | **只能手动** | PR 验证卡住时，造一个同 tree 的空提交把分支往前挪，触发重新验证 |
 
@@ -19,14 +19,19 @@
 
 ## 日常怎么用
 
-### 1. 软件出新版本了 → 手动跑 bump
+### 1. 软件出新版本了 → 每小时自动跟版，也可以随时手动跑
 
-Actions → `bump winget manifests` → **Run workflow**。它会自己判断有没有新版本：
+**自动**：cron-job.org 每天每小时的 **整点（:00，Asia/Shanghai）** POST 一次
+`workflow_dispatch` 到 `bump.yml`（任务 id `9016242`，标题 `winget bump hourly (dispatch)`）。
+**手动**：Actions → `bump winget manifests` → **Run workflow**，与定时互不影响。
+
+两种方式跑的是同一个工作流，它会自己判断有没有新版本：
 
 - 有新版本：生成清单、校验、写进 fork、开 PR；
 - 没有新版本：一行 `已是最新` 就结束，几十秒。
 
-**没有自动触发。** 想要自动，见下面「可选：外部轮询器」。
+想临时停掉自动跟版：在 cron-job.org 把该任务的「激活任务」开关关掉即可，
+不用动仓库、不用改 token，再打开就恢复。
 
 ### 2. fork 落后上游 → 不用管
 
@@ -61,14 +66,33 @@ fine-grained token 不行 —— GitHub 不允许它向「你不是成员的公�
 5. `blobs → trees(base_tree) → commits → PATCH ref`，一条 commit 原子写入 fork 的 `master`；
 6. 从上游 master 建 `bump/<包>/<版本>` 分支并开 PR（分支里只有清单，不含 `.github`）。
 
-## 为什么 bump 是手动的（2026-11-25）
+## 为什么用 cron-job.org，而不是 GitHub 自带 cron（2026-12-05 定稿）
 
-原来挂着 15 分钟的 cron。后来发现两件事，干脆改成手动：
+`bump.yml` 里**始终只有 `workflow_dispatch`，没有 `schedule`**——定时由外部来做。
 
-1. **GitHub 的 cron 在这个账号上不可靠。** 建库后 2 小时 40 分内，bump 的 12 个槽、sync 的 3 个槽、
-   外加一个 `*/5` 最小探测工作流的 2 个槽**全部为 0**。已经排除：仓库 public、非 fork、默认分支
-   `main`、workflow 状态 active、手动能跑、GitHub 状态页无事故。后来它自己恢复了，但间隔 2~5 小时。
-2. **跟版不是高频动作**（VS Code 一周一版），手动点一下完全够，红了还能立刻看。
+原来挂着 15 分钟的 GitHub cron，后来发现它在这个账号上不可靠：建库后 2 小时 40 分内，
+bump 的 12 个槽、sync 的 3 个槽、外加一个 `*/5` 最小探测工作流的 2 个槽**全部为 0**。
+已经排除：仓库 public、非 fork、默认分支 `main`、workflow 状态 active、手动能跑、
+GitHub 状态页无事故。后来它自己恢复了，但间隔仍是 2~5 小时。
+
+2026-11-25 先改成纯手动；2026-12-05 起改用 **cron-job.org** 每小时整点直接 POST
+`workflow_dispatch`，绕开 GitHub 的 cron 排队。因为不再依赖 GitHub 的 cron，
+整点不再有排期惩罚（那种惩罚只影响 GitHub 自己的 `schedule`），所以特意选整点。
+
+cron-job.org 那个任务的配置：
+
+| 项 | 值 |
+| --- | --- |
+| URL | `https://api.github.com/repos/zhou-dev-design/winget-bump-ci/actions/workflows/bump.yml/dispatches` |
+| 方法 / body | `POST` / `{"ref":"main"}` |
+| 计划 | `0 * * * *`，Asia/Shanghai |
+| 标头 | `Content-Type: application/json`、`Accept: application/vnd.github+json`、`Authorization: Bearer <PAT>` |
+| token | **fine-grained PAT，需该仓库 Actions: write**（这里只用来 dispatch，不写 fork；工作流内部的 `GH_TOKEN` 仍是 classic PAT） |
+| 验证 | 建任务时点「测试运行」返回 204，GitHub 上立刻出现一条 `workflow_dispatch` run |
+
+**坑**：cron-job.org 的「自订」表单会把 cron 表达式归一化成预设，
+填完 `0 * * * *` 后别再点别的控件，直接保存，否则分钟可能被重置。
+标头值也不能留空——空的 `Authorization` 行保存后会被服务端丢掉。
 
 ### 脚本里其实是两段独立的流程
 
@@ -138,10 +162,13 @@ Trigger），普通作者发这个指令会被回 `Commenter does not have suffi
 
 ---
 
-## 可选：外部轮询器（想自动跟版才装）
+## 历史方案：外部轮询器（已被 cron-job.org 取代）
 
-别人的 release 事件没法直接变成我们的 workflow 事件（webhook 只能装在自己仓库上），
-所以「自动」只能是「某处定时轮询 → 版本变了才 dispatch」。脚本在 `poller/`：
+`poller/` 那套是早期方案：在 NAS / Windows 上每 15 分钟轮询一次，版本变了才 dispatch。
+现在已经改成 cron-job.org 每小时整点无条件 dispatch——脚本自己判断有没有新版本，
+没有就几十秒结束，比维护一台常开机器更简单。代码保留作备用，日常不用管。
+
+原理记录（别人的 release 事件没法直接变成我们的 workflow 事件，webhook 只能装在自己仓库上）：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -186,13 +213,13 @@ schtasks /Create /SC MINUTE /MO 15 /TN winget-poll /F `
 
 | 文件 | 说明 |
 | --- | --- |
-| `.github/workflows/bump.yml` | 跟版工作流（手动，开 PR 并补 CLA） |
+| `.github/workflows/bump.yml` | 跟版工作流（只有 `workflow_dispatch`：手动 + cron-job.org 整点触发，开 PR 并补 CLA） |
 | `.github/workflows/sync-fork.yml` | 同步工作流（小时级 cron + 手动） |
 | `.github/workflows/rerun.yml` | 验证重跑（手动） |
 | `bump-winget.ps1` | 跟版脚本（与 `winget-local/ci-bump.ps1` 同源） |
 | `sync-fork.ps1` | 同步脚本 |
 | `tools/rerun-validation.py` | 造同 tree 空提交、前移 PR 分支 |
-| `poller/` | 外部轮询器（可选） |
+| `poller/` | 早期外部轮询器（历史方案，已由 cron-job.org 取代） |
 
 ## 本地试跑
 
