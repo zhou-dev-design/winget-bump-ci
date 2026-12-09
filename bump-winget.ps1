@@ -199,9 +199,22 @@ function Set-PackageVersion([string]$path, [string]$newVer) {
 function Update-ReleaseNotesUrl([string]$path, [string]$oldVer, [string]$newVer) {
     $lines = @(Get-Content -LiteralPath $path)
     $hit = $false
+    # VS Code 的发布说明链接是 /updates/v<major>_<minor>（v1_150），既没有 patch 也用下划线。
+    # 旧实现只做 "1.148.0" -> "1.150.0" 的字符串替换，基底里是 v1_146 时永远匹配不上，
+    # 于是新版本清单一直带着旧链接。这里按新版本号直接重建 tag。
+    $parts = $newVer.Split('.')
+    if ($parts.Count -lt 2) { return }
+    $tag = 'v' + $parts[0] + '_' + $parts[1]
+
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '^(ReleaseNotesUrl:\s*)(\S+)\s*$') {
-            $lines[$i] = $matches[1] + ($matches[2] -replace [regex]::Escape($oldVer), $newVer)
+        if ($lines[$i] -match '^(ReleaseNotesUrl:[ ]*)([^ ]+)[ ]*$') {
+            $url = $matches[2]
+            if ($url -like '*code.visualstudio.com/updates/*') {
+                $url = [regex]::Replace($url, 'v[0-9]+_[0-9]+', $tag)
+            } else {
+                $url = $url -replace [regex]::Escape($oldVer), $newVer
+            }
+            $lines[$i] = $matches[1] + $url
             $hit = $true
         }
     }
