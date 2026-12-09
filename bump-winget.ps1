@@ -290,6 +290,29 @@ function Update-InstallerManifest {
 }
 
 # 用仓库里已有的最新版当基底，生成新版本目录
+# 2026-12-07 Trenly 在 microsoft/winget-pkgs#483992 的 review suggestion：
+# VS Code 的 Custom 开关必须显式关掉右键菜单 / 文件关联 / PATH 这些默认任务，
+# 只写 !runcode 会被人工审核打回。旧基底清单里可能还是短写法，生成时统一纠正。
+# 1.148.0 合并进上游后已经是完整写法，这里再兜一层底，避免拿旧基底出包。
+$VsCodeMergeTasks = '/mergetasks=!runcode,addcontextmenufiles,addcontextmenufolders,associatewithfiles,addtopath'
+
+function Normalize-InstallerSwitches([string]$Id, [string]$Path) {
+    if ($Id -ne 'Microsoft.VisualStudioCode') { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $lines = @(Get-Content -LiteralPath $Path)
+    $changed = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^([ ]*)Custom:[ ]*/mergetasks=') {
+            $want = "$($matches[1])Custom: $VsCodeMergeTasks"
+            if ($lines[$i] -cne $want) { $lines[$i] = $want; $changed = $true }
+        }
+    }
+    if ($changed) {
+        [IO.File]::WriteAllText($Path, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+        Write-Dim '已按 #483992 的 review 建议规范化 VS Code 的 /mergetasks'
+    }
+}
+
 function New-VersionFromBase {
     param([string]$Id, [string]$Base, [string]$Version, $Specs, [string]$ReleaseDate)
 
@@ -310,6 +333,7 @@ function New-VersionFromBase {
     }
     if (-not $installerYaml) { throw "$Id 缺 *.installer.yaml" }
     Update-InstallerManifest -Path $installerYaml -OldVer $Base -NewVer $Version -Specs $Specs -ReleaseDate $ReleaseDate
+    Normalize-InstallerSwitches -Id $Id -Path $installerYaml
     foreach ($f in (Get-ChildItem -LiteralPath $dest -File)) { Ensure-TrailingNewline $f.FullName }
 
     Write-Ok "生成 $($p.RelPath)/$Version（基底 $Base）"
@@ -356,7 +380,7 @@ function Test-Manifest([string]$Id, [string]$Version) {
 
     $warns = @($out | Where-Object { "$_" -match '(?i)Manifest Warning:|警告' })
     foreach ($w in $warns) {
-        Write-Host "  [warn] $((("$w") -replace '(?i)^\s*Manifest Warning://s*', '').Trim())"
+        Write-Host "  [warn] $((("$w") -replace '(?i)^[ ]*Manifest Warning:[ ]*', '').Trim())"
     }
 
     $succeeded = $text -match '(?i)validation succeeded|验证成功'

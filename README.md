@@ -50,7 +50,9 @@ fine-grained token 不行 —— GitHub 不允许它向「你不是成员的公�
 1. 读 fork 里的版本表（`contents` API）；
 2. 用最新版本的清单当基底（优先 raw CDN，失败退回 API base64）；
 3. 探测上游发版（VS Code 走 `update.code.visualstudio.com`，DeepSeek 走 release tag + HEAD 探测）；
-4. 生成新版本清单，`winget validate` 校验；
+4. 生成新版本清单，`winget validate` 校验。VS Code 的 `/mergetasks` 会统一规范化为
+   `!runcode,addcontextmenufiles,addcontextmenufolders,associatewithfiles,addtopath`
+   （2026-12-07 Trenly 在 #483992 的 review 要求：只写 `!runcode` 会被打回）；
 5. `blobs → trees(base_tree) → commits → PATCH ref`，一条 commit 原子写入 fork 的 `master`；
 6. 从上游 master 建 `bump/<包>/<版本>` 分支并开 PR（分支里只有清单，不含 `.github`）。
 
