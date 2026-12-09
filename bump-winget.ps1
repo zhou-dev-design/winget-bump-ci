@@ -302,6 +302,76 @@ function Update-InstallerManifest {
     [IO.File]::WriteAllText($Path, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 }
 
+# GitHub release 正文里有完整的中英文更新说明（HTML 的 h3 锚点 + markdown 列表）。
+# winget 的 ReleaseNotes 上限是 10000 字符，超出时保留中文全文 + 尽量多的英文，
+# 并在末尾指回 release 页面；ReleaseNotesUrl 始终指向该页面。
+function Format-ReleaseNotes([string]$Body, [string]$Url) {
+    if (-not $Body) { return $null }
+    $lines = $Body -split [char]10
+    if ($lines.Count -gt 0 -and $lines[0].StartsWith('[中文]')) { $lines = $lines[1..($lines.Count - 1)] }
+    $out = [System.Collections.Generic.List[string]]::new()
+    $blank = $false
+    foreach ($l in $lines) {
+        $s = $l.Trim()
+        if ($s.StartsWith('Full Changelog:')) { continue }
+        if ($s -match '<h3 id="[^"]*">([^<]+)</h3>') { $s = $matches[1] }
+        if ($s.StartsWith('### ')) { $s = $s.Substring(4) }
+        elseif ($s.StartsWith('## ')) { $s = $s.Substring(3) }
+        elseif ($s.StartsWith('# ')) { $s = $s.Substring(2) }
+        if ($s.Length -eq 0) {
+            if ($out.Count -gt 0 -and -not $blank) { $out.Add(''); $blank = $true }
+            continue
+        }
+        $blank = $false
+        $out.Add($s)
+    }
+    $text = ($out -join "`n").Trim()
+    if ($text.Length -eq 0) { return $null }
+    $limit = 10000
+    if ($text.Length -gt $limit) {
+        $mark = "`n`n[完整更新说明 / Full release notes: $Url]"
+        $text = $text.Substring(0, $limit - $mark.Length)
+        $cut = $text.LastIndexOf("`n")
+        if ($cut -gt ($limit * 0.8)) { $text = $text.Substring(0, $cut) }
+        $text += $mark
+    }
+    $text
+}
+
+function Set-ReleaseNotes([string]$Path, [string]$Notes, [string]$Url) {
+    if (-not $Notes) { return }
+    $lines = @(Get-Content -LiteralPath $Path)
+    $out = [System.Collections.Generic.List[string]]::new()
+    $i = 0; $done = $false
+    while ($i -lt $lines.Count) {
+        $l = $lines[$i]
+        if (-not $done -and $l.StartsWith('ReleaseNotes:')) {
+            $out.Add('ReleaseNotes: |-')
+            foreach ($n in ($Notes -split [char]10)) {
+                if ($n.Length -eq 0) { $out.Add('') } else { $out.Add('  ' + $n) }
+            }
+            $done = $true
+            $i++
+            while ($i -lt $lines.Count -and ($lines[$i].StartsWith('  ') -or $lines[$i].Length -eq 0)) { $i++ }
+            continue
+        }
+        $out.Add($l)
+        $i++
+    }
+    if (-not $done) { throw "$Path 没有 ReleaseNotes 字段，暂不支持自动写入" }
+    if ($Url) {
+        $idx = -1
+        for ($j = 0; $j -lt $out.Count; $j++) { if ($out[$j].StartsWith('ReleaseNotesUrl:')) { $idx = $j; break } }
+        if ($idx -ge 0) { $out[$idx] = 'ReleaseNotesUrl: ' + $Url }
+        else {
+            for ($j = 0; $j -lt $out.Count; $j++) {
+                if ($out[$j].StartsWith('ManifestType:')) { $out.Insert($j, 'ReleaseNotesUrl: ' + $Url); break }
+            }
+        }
+    }
+    Save-Manifest $Path (($out -join "`n"))
+}
+
 # 用仓库里已有的最新版当基底，生成新版本目录
 # 2026-12-07 Trenly 在 microsoft/winget-pkgs#483992 的 review suggestion：
 # VS Code 的 Custom 开关必须显式关掉右键菜单 / 文件关联 / PATH 这些默认任务，
@@ -327,7 +397,7 @@ function Normalize-InstallerSwitches([string]$Id, [string]$Path) {
 }
 
 function New-VersionFromBase {
-    param([string]$Id, [string]$Base, [string]$Version, $Specs, [string]$ReleaseDate)
+    param([string]$Id, [string]$Base, [string]$Version, $Specs, [string]$ReleaseDate, [string]$Notes, [string]$NotesUrl)
 
     $p = Get-IdParts $Id
     $baseDir = Get-BaseDir $Id $Base
@@ -347,6 +417,14 @@ function New-VersionFromBase {
     if (-not $installerYaml) { throw "$Id 缺 *.installer.yaml" }
     Update-InstallerManifest -Path $installerYaml -OldVer $Base -NewVer $Version -Specs $Specs -ReleaseDate $ReleaseDate
     Normalize-InstallerSwitches -Id $Id -Path $installerYaml
+    if ($Notes) {
+        $formatted = Format-ReleaseNotes -Body $Notes -Url $NotesUrl
+        $localeYaml = Get-ChildItem -LiteralPath $dest -File -Filter '*.locale.*.yaml' | Select-Object -First 1
+        if ($localeYaml -and $formatted) {
+            Set-ReleaseNotes -Path $localeYaml.FullName -Notes $formatted -Url $NotesUrl
+            Write-Ok '已从 GitHub release 写入完整中英文 ReleaseNotes'
+        }
+    }
     foreach ($f in (Get-ChildItem -LiteralPath $dest -File)) { Ensure-TrailingNewline $f.FullName }
 
     Write-Ok "生成 $($p.RelPath)/$Version（基底 $Base）"
@@ -475,6 +553,8 @@ function Get-GitHubRelease($pkg) {
         Version     = $ver
         ReleaseDate = ([DateTimeOffset]$r.published_at).UtcDateTime.ToString('yyyy-MM-dd')
         Specs       = $specs
+        Notes       = $r.body
+        NotesUrl    = $r.html_url
     }
 }
 
@@ -739,7 +819,7 @@ foreach ($pkg in $packages) {
         }
         if ($missing) { continue }
 
-        $relPath = New-VersionFromBase -Id $pkg.Id -Base $have -Version $rel.Version -Specs $rel.Specs -ReleaseDate $rel.ReleaseDate
+        $relPath = New-VersionFromBase -Id $pkg.Id -Base $have -Version $rel.Version -Specs $rel.Specs -ReleaseDate $rel.ReleaseDate -Notes $rel.Notes -NotesUrl $rel.NotesUrl
         if (-not (Test-Manifest $pkg.Id $rel.Version)) {
             $script:badManifests["$($pkg.Id)/$($rel.Version)"] = $true
             # 把 winget 的原始输出一起抛出去：注解里能直接看到是哪条没通过
