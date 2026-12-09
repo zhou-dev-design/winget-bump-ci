@@ -305,10 +305,25 @@ function Update-InstallerManifest {
 # GitHub release 正文里有完整的中英文更新说明（HTML 的 h3 锚点 + markdown 列表）。
 # winget 的 ReleaseNotes 上限是 10000 字符，超出时保留中文全文 + 尽量多的英文，
 # 并在末尾指回 release 页面；ReleaseNotesUrl 始终指向该页面。
-function Format-ReleaseNotes([string]$Body, [string]$Url) {
+function Format-ReleaseNotes([string]$Body, [string]$Url, [string]$Lang = 'all') {
     if (-not $Body) { return $null }
     $lines = $Body -split [char]10
     if ($lines.Count -gt 0 -and $lines[0].StartsWith('[中文]')) { $lines = $lines[1..($lines.Count - 1)] }
+
+    # GitHub release 正文把中文和英文放在同一个文件里，用 <h3 id="cn-..."> / id="en-...">
+    # 分段。winget 的 locale 清单是「一语言一文件」，所以在这里切开各写各的。
+    if ($Lang -eq 'zh' -or $Lang -eq 'en') {
+        $want = if ($Lang -eq 'zh') { '<h3 id="cn-' } else { '<h3 id="en-' }
+        $other = if ($Lang -eq 'zh') { '<h3 id="en-' } else { '<h3 id="cn-' }
+        $start = -1; $stop = $lines.Count
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($start -lt 0 -and $lines[$i].Contains($want)) { $start = $i; continue }
+            if ($start -ge 0 -and $lines[$i].Contains($other)) { $stop = $i; break }
+        }
+        if ($start -lt 0) { return $null }
+        $lines = @($lines[$start..($stop - 1)])
+    }
+
     $out = [System.Collections.Generic.List[string]]::new()
     $blank = $false
     foreach ($l in $lines) {
@@ -418,11 +433,15 @@ function New-VersionFromBase {
     Update-InstallerManifest -Path $installerYaml -OldVer $Base -NewVer $Version -Specs $Specs -ReleaseDate $ReleaseDate
     Normalize-InstallerSwitches -Id $Id -Path $installerYaml
     if ($Notes) {
-        $formatted = Format-ReleaseNotes -Body $Notes -Url $NotesUrl
-        $localeYaml = Get-ChildItem -LiteralPath $dest -File -Filter '*.locale.*.yaml' | Select-Object -First 1
-        if ($localeYaml -and $formatted) {
-            Set-ReleaseNotes -Path $localeYaml.FullName -Notes $formatted -Url $NotesUrl
-            Write-Ok '已从 GitHub release 写入完整中英文 ReleaseNotes'
+        foreach ($localeYaml in (Get-ChildItem -LiteralPath $dest -File -Filter '*.locale.*.yaml')) {
+            $lang = if ($localeYaml.Name -like '*.locale.zh-CN.yaml') { 'zh' }
+                    elseif ($localeYaml.Name -like '*.locale.en-US.yaml') { 'en' }
+                    else { continue }
+            $formatted = Format-ReleaseNotes -Body $Notes -Url $NotesUrl -Lang $lang
+            if ($formatted) {
+                Set-ReleaseNotes -Path $localeYaml.FullName -Notes $formatted -Url $NotesUrl
+                Write-Ok "已从 GitHub release 写入 $lang 完整 ReleaseNotes"
+            }
         }
     }
     foreach ($f in (Get-ChildItem -LiteralPath $dest -File)) { Ensure-TrailingNewline $f.FullName }

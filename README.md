@@ -53,9 +53,11 @@ fine-grained token 不行 —— GitHub 不允许它向「你不是成员的公�
 4. 生成新版本清单，`winget validate` 校验。VS Code 的 `/mergetasks` 会统一规范化为
    `!runcode,addcontextmenufiles,addcontextmenufolders,associatewithfiles,addtopath`
    （2026-12-07 Trenly 在 #483992 的 review 要求：只写 `!runcode` 会被打回）；
-   DeepSeek 的 `ReleaseNotes` 直接从 GitHub release 正文重建（中英文全保留，
-   去掉 HTML 锚点，`ReleaseNotesUrl` 指向 release 页）。schema 上限 10000 字符，
-   超限时保留中文全文 + 尽量多的英文并注明原页；
+   DeepSeek 的 `ReleaseNotes` 从 GitHub release 正文按语言拆开写：
+   `locale.zh-CN.yaml` 只放中文全文（约 3.8k）、`locale.en-US.yaml` 只放英文全文（约 9.3k），
+   去掉 HTML 锚点，`ReleaseNotesUrl` 指向 release 页。
+   之所以不写进同一个文件：schema 的 `ReleaseNotes` 上限是 10000 字符，
+   中英文合起来有 13k，必须分文件才能各自完整；
 5. `blobs → trees(base_tree) → commits → PATCH ref`，一条 commit 原子写入 fork 的 `master`；
 6. 从上游 master 建 `bump/<包>/<版本>` 分支并开 PR（分支里只有清单，不含 `.github`）。
 
